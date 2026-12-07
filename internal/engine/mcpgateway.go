@@ -36,6 +36,9 @@ type MCPServer struct {
 	// Secret names a credential or secret (G5.9, G5.13) the requests carry:
 	// the workspace gets a placeholder for it, as for Secrets.
 	Secret string `json:"secret,omitempty"`
+	// Hold names tools in Tools that run only after a person approves the
+	// call (["*"]: every tool it may call).
+	Hold []string `json:"hold,omitempty"`
 }
 
 // mcpNone is the allow-list a workspace with MCP servers and no allow-list
@@ -66,8 +69,17 @@ func validateMCP(servers []MCPServer) error {
 				return fmt.Errorf("%w: MCP server %s: an empty tool name", ErrInvalid, s.Name)
 			}
 		}
+		for _, t := range s.Hold {
+			if t != "*" && !s.allows(t) {
+				return fmt.Errorf("%w: MCP server %s: held tool %q is not one it may call", ErrInvalid, s.Name, t)
+			}
+		}
 	}
 	return nil
+}
+
+func (s *MCPServer) holds(tool string) bool {
+	return slices.Contains(s.Hold, "*") || slices.Contains(s.Hold, tool)
 }
 
 // canonicalRPC rewrites a request as the gateway reads it, so that what is
@@ -391,6 +403,9 @@ func (p *proxy) mcpForward(w http.ResponseWriter, r *http.Request, out *http.Req
 		}
 		if body, err = canonicalRPC(body); err != nil {
 			http.Error(w, "cairn proxy: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if p.holdCalls(w, r, s, body, calls) {
 			return
 		}
 		out.Body = io.NopCloser(bytes.NewReader(body))

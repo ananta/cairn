@@ -217,6 +217,7 @@ type Engine struct {
 	policyMu     sync.Mutex // one apply at a time (policy.go)
 	specMu       sync.Mutex // one change to a workspace's recorded spec at a time
 	liveMCP      sync.Map   // workspace ID → []MCPServer its proxy checks (SetMCP)
+	holdMu       sync.Mutex // one hold recorded at a time
 	quotaDone    chan struct{}
 	stopOwners   context.CancelFunc
 	ownerDone    chan struct{}
@@ -2368,6 +2369,9 @@ func (e *Engine) copy(ctx context.Context, saveID string, count int, requestKey 
 // back, and every live workspace is started.
 func (e *Engine) recover(ctx context.Context) error {
 	e.cleanupBases()
+	if err := e.recoverHolds(ctx); err != nil {
+		return err
+	}
 	if n, err := save.CleanupTemp(e.savesDir()); err != nil {
 		return err
 	} else if n > 0 {

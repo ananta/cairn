@@ -223,6 +223,23 @@ CREATE TABLE policy (
 ALTER TABLE api_keys ADD COLUMN legacy INTEGER NOT NULL DEFAULT 0;
 UPDATE api_keys SET legacy = 1;
 `,
+	// 16: tool calls held until a person answers. Outside every save: a
+	// rewind neither forgets nor repeats them.
+	`
+CREATE TABLE holds (
+	id           TEXT PRIMARY KEY,
+	workspace_id TEXT NOT NULL,
+	server       TEXT NOT NULL,
+	tool         TEXT NOT NULL,
+	arguments    TEXT NOT NULL,
+	state        TEXT NOT NULL,
+	save_id      TEXT NOT NULL,
+	result       TEXT NOT NULL DEFAULT '',
+	created_at   INTEGER NOT NULL,
+	expires_at   INTEGER NOT NULL,
+	decided_at   INTEGER NOT NULL DEFAULT 0
+);
+`,
 }
 
 const (

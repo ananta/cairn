@@ -84,7 +84,7 @@ func TestUpgradeMarksOlderKeysLegacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := len(migrations) - 1 // the schema just before policies
+	before := 14 // the schema just before policies
 	if _, err := db.Exec(strings.Join(migrations[:before], "\n") + fmt.Sprintf(`PRAGMA user_version = %d;`, before)); err != nil {
 		t.Fatal(err)
 	}

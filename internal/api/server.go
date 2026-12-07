@@ -35,6 +35,7 @@
 package api
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -161,7 +162,7 @@ func allowed(scope string, r *http.Request) bool {
 		return true
 	}
 	p := r.URL.Path
-	if strings.HasPrefix(p, "/v1/keys") || strings.HasPrefix(p, "/v1/secrets") || strings.HasPrefix(p, "/v1/credentials") || strings.HasPrefix(p, "/v1/policy") || p == "/v1/audit" || p == "/v1/diagnostics" {
+	if strings.HasPrefix(p, "/v1/keys") || strings.HasPrefix(p, "/v1/secrets") || strings.HasPrefix(p, "/v1/credentials") || strings.HasPrefix(p, "/v1/policy") || strings.HasPrefix(p, "/v1/holds") || p == "/v1/audit" || p == "/v1/diagnostics" {
 		return false
 	}
 	// a terminal changes things however it starts (a GET, for the WebSocket)
@@ -231,6 +232,36 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/policy/apply", s.applyPolicy)
 	s.mux.HandleFunc("DELETE /v1/credentials/{name}", s.deleteCredential)
 	s.mux.HandleFunc("GET /v1/audit", s.audit)
+	// answering a held call is the operator's: never the key the agent's
+	// workspace was made with, unless that is an admin key
+	s.mux.HandleFunc("GET /v1/holds", func(w http.ResponseWriter, r *http.Request) {
+		holds, err := s.eng.Holds(r.Context(), "", r.URL.Query().Get("workspace"))
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"holds": holds})
+	})
+	answer := func(do func(context.Context, string) (engine.Hold, error)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			h, err := do(r.Context(), r.PathValue("id"))
+			if err != nil {
+				s.fail(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, h)
+		}
+	}
+	s.mux.HandleFunc("POST /v1/holds/{id}/approve", answer(s.eng.ApproveHold))
+	s.mux.HandleFunc("POST /v1/holds/{id}/deny", answer(s.eng.DenyHold))
+	s.mux.HandleFunc("DELETE /v1/workspaces/{id}/holds", func(w http.ResponseWriter, r *http.Request) {
+		n, err := s.eng.DropHolds(r.Context(), r.PathValue("id"))
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"dropped": n})
+	})
 	s.mux.HandleFunc("GET /audit", s.servePage)
 	s.mux.HandleFunc("GET /audit.js", s.servePage)
 	s.mux.HandleFunc("GET /v1/diagnostics", s.diagnostics)

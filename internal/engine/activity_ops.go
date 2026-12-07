@@ -31,6 +31,11 @@ func (e *Engine) CreateWorkspace(ctx context.Context, req CreateRequest) (*Works
 
 func (e *Engine) DeleteWorkspace(ctx context.Context, id string) error {
 	err := e.deleteWorkspace(ctx, id)
+	if err == nil {
+		if _, derr := e.DropHolds(ctx, id); derr != nil {
+			e.log.Error("drop held calls", "workspace", id, "err", derr)
+		}
+	}
 	e.note(ctx, id, "delete", "deleted", err, nil)
 	if err == nil {
 		// keep the log for the retention window, like the workspace's saves
