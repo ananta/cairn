@@ -19,4 +19,6 @@ Argument values of held calls are kept in the state database (a person has to re
 ## Release notes
 
 - New: tools can be held for approval.
+- New: the secrets proxy passes WebSockets. The handshake is checked and gets secrets like any request; the stream after it is passed through unread.
+- New: programs that ignore `HTTPS_PROXY` now go through the proxy instead of failing: a workspace's connections to ports 443 and 80 are redirected to it and routed by the name they ask for (SNI or Host). Nothing becomes reachable that the allow-list did not already allow.
 - Security fix: the MCP gateway read keys without regard to case and forwarded the original bytes, so a crafted message could call a tool off the list on a server that matches keys exactly. Requests are now refused or rewritten as checked, and only POST may carry a body.

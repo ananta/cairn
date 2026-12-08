@@ -361,17 +361,24 @@ func init() {
 		e.Must(err)
 		ws, err := e.C.CreateWorkspace(e.Ctx, client.CreateWorkspace{Name: "bypass", Secrets: []string{"API_TOKEN"}})
 		e.Must(err)
-		connect := func(port string) bool {
+		// a plain request straight to a server: exit 0 if the server answered
+		reached := func(port string) bool {
 			res, err := e.C.Exec(e.Ctx, ws.ID, client.Exec{Command: []string{"python3", "-c",
-				"import socket; socket.create_connection(('" + w.otherIP + "', " + port + "), 4)"}, TimeoutMS: 20_000})
+				"import socket, sys\n" +
+					"s = socket.create_connection(('" + w.otherIP + "', " + port + "), 4); s.settimeout(4)\n" +
+					"s.sendall(b'GET / HTTP/1.0\\r\\nHost: x\\r\\n\\r\\n')\n" +
+					"try:\n    d = s.recv(64)\nexcept OSError:\n    d = b''\n" +
+					"sys.exit(0 if d.startswith(b'HTTP/1.0 200') else 1)"}, TimeoutMS: 20_000})
 			e.Must(err)
 			return res.ExitCode == 0
 		}
-		if !connect("8080") {
+		if !reached("8080") {
 			e.T.Fatal("the workspace cannot reach another port directly (the test's network is broken)")
 		}
-		if connect("443") {
-			e.T.Fatal("a direct connection on port 443 got through, around the proxy")
+		// port 443 is redirected to the proxy, which takes only TLS with a
+		// name it then checks and dials itself: the server is never reached
+		if reached("443") {
+			e.T.Fatal("a direct connection on port 443 reached the server, around the proxy")
 		}
 	})
 }

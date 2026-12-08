@@ -185,7 +185,7 @@ var Catalog = []Scenario{
 					{ID: "G5.9.6", Title: "Rotating or deleting a secret applies to running workspaces", Proves: "After rotation, requests carry the new value without a restart; after deletion, they fail.", Milestone: E4, Needs: []Need{NeedNetworkControl, NeedInProcess}},
 					{ID: "G5.9.7", Title: "Secret values are stored only encrypted", Proves: "The state store holds ciphertext; without --secrets-key, creating a secret is refused.", Milestone: E4, Needs: []Need{NeedInProcess}},
 					{ID: "G5.9.8", Title: "A copy gets its own placeholders", Proves: "A copy of a save gets new placeholders for the same secrets; the source workspace's placeholder does nothing in the copy.", Milestone: E4, Needs: []Need{NeedNetworkControl, NeedInProcess}},
-					{ID: "G5.9.9", Title: "Bypassing the proxy gets nowhere", Proves: "A direct connection on port 443 from a workspace with secrets is dropped.", Milestone: E4, Needs: []Need{NeedNetworkControl, NeedInProcess}},
+					{ID: "G5.9.9", Title: "Bypassing the proxy gets nowhere", Proves: "A direct connection on port 443 from a workspace with secrets never reaches the server: it is redirected to the proxy, which takes only TLS with a name it checks and dials itself.", Milestone: E4, Needs: []Need{NeedNetworkControl, NeedInProcess}},
 				}},
 			{ID: "G5.10", Title: "A workspace with network on resolves names wherever its host can", Proves: "Networks that block public DNS (common in companies) do not leave agents' workspaces unable to resolve anything.", Milestone: E1,
 				Children: []Scenario{

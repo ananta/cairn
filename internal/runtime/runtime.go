@@ -94,6 +94,14 @@ type Spec struct {
 // ProxyPort is where a workspace's proxy listens on its host-side address.
 const ProxyPort = 3128
 
+// A workspace's connections to ports 443 and 80 are redirected to these, on
+// the same address, so a program that ignores HTTP(S)_PROXY still goes
+// through the proxy instead of nowhere.
+const (
+	TransparentTLSPort  = 3129
+	TransparentHTTPPort = 3130
+)
+
 // ExecRequest runs one command inside a workspace.
 type ExecRequest struct {
 	Argv    []string

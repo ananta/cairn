@@ -1218,6 +1218,13 @@ func (r *Runsc) firewallLocked(spec Spec) error {
 				return err
 			}
 		}
+		for _, rule := range redirectRules(spec) {
+			for sh(append([]string{"iptables", "-t", "nat", "-D"}, rule...)...) == nil {
+			}
+			if err := sh(append([]string{"iptables", "-t", "nat", "-I", rule[0], "1"}, rule[1:]...)...); err != nil {
+				return err
+			}
+		}
 		if err := r.serveProxyLocked(spec); err != nil {
 			return err
 		}
@@ -1315,8 +1322,11 @@ func (r *Runsc) netDown(spec Spec) {
 	for _, d := range proxyRules(spec) {
 		rules = append(rules, append([]string{"-D"}, d...))
 	}
+	for _, d := range redirectRules(spec) {
+		rules = append(rules, append([]string{"-t", "nat", "-D"}, d...))
+	}
 	if p := r.proxies[spec.ID]; p != nil {
-		p.srv.Close()
+		p.close()
 		delete(r.proxies, spec.ID)
 	}
 	if g := r.guards[spec.ID]; g != nil || len(spec.Egress) > 0 {

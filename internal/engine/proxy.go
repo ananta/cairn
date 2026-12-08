@@ -261,8 +261,15 @@ func (p *proxy) forward(w http.ResponseWriter, r *http.Request, scheme, target s
 	out := r.Clone(r.Context())
 	out.RequestURI = ""
 	out.URL.Scheme, out.URL.Host, out.Host = scheme, target, target
+	upgrade := webSocketUpgrade(r.Header)
 	removeHopHeaders(out.Header)
 	mcp := p.mcpServerFor(scheme, target, r.URL.EscapedPath())
+	if upgrade != "" && mcp == nil {
+		// a WebSocket: the handshake is a request like any other (checked,
+		// secrets swapped); what follows is a stream passed through as is
+		out.Header.Set("Connection", "Upgrade")
+		out.Header.Set("Upgrade", upgrade)
+	}
 	if mcp == nil && p.mcpHost(host) && (p.egress == nil || !hostAllowed(*p.egress, host)) {
 		// reachable only for its declared MCP endpoint
 		p.e.noteRefused(p.ws, p.spec.User, host+r.URL.EscapedPath(), "proxy")
@@ -299,6 +306,10 @@ func (p *proxy) forward(w http.ResponseWriter, r *http.Request, scheme, target s
 	defer resp.Body.Close()
 	if len(values) > 0 {
 		p.noteCall(r, host, resp.StatusCode, values)
+	}
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		p.switchProtocols(w, resp, values)
+		return
 	}
 	removeHopHeaders(resp.Header)
 	for k, vs := range resp.Header {
@@ -543,6 +554,61 @@ func isHostAddr(a netip.Addr) bool {
 }
 
 var hopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
+
+// webSocketUpgrade returns the Upgrade header of a WebSocket handshake, or "".
+func webSocketUpgrade(h http.Header) string {
+	if !strings.EqualFold(h.Get("Upgrade"), "websocket") {
+		return ""
+	}
+	for _, f := range h.Values("Connection") {
+		for _, k := range strings.Split(f, ",") {
+			if strings.EqualFold(strings.TrimSpace(k), "upgrade") {
+				return h.Get("Upgrade")
+			}
+		}
+	}
+	return ""
+}
+
+// switchProtocols hands the client the upstream's 101 and then copies bytes
+// both ways until either side closes. Secrets were swapped in the handshake
+// only; the stream itself is not read or rewritten.
+func (p *proxy) switchProtocols(w http.ResponseWriter, resp *http.Response, values map[string]string) {
+	up, ok := resp.Body.(io.ReadWriteCloser)
+	hj, ok2 := w.(http.Hijacker)
+	if !ok || !ok2 {
+		http.Error(w, "cairn proxy: cannot switch protocols here", http.StatusBadGateway)
+		return
+	}
+	conn, buf, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	var head strings.Builder
+	fmt.Fprintf(&head, "HTTP/1.1 101 %s\r\n", http.StatusText(http.StatusSwitchingProtocols))
+	for k, vs := range resp.Header {
+		for _, v := range vs {
+			fmt.Fprintf(&head, "%s: %s\r\n", k, mask(v, values))
+		}
+	}
+	head.WriteString("\r\n")
+	if _, err := buf.WriteString(head.String()); err != nil {
+		return
+	}
+	if err := buf.Flush(); err != nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(up, buf) // buf holds anything the client sent early
+		_ = up.Close()
+		close(done)
+	}()
+	_, _ = io.Copy(conn, up)
+	_ = conn.Close()
+	<-done
+}
 
 func removeHopHeaders(h http.Header) {
 	for _, f := range h.Values("Connection") {
