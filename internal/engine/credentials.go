@@ -56,8 +56,10 @@ func (e *Engine) SetCredential(ctx context.Context, user, name, ref string, host
 	if len(hosts) == 0 {
 		return Credential{}, fmt.Errorf("%w: credential %s needs at least one host it may be sent to", ErrInvalid, name)
 	}
-	if _, err := runtime.ParseEgress(hosts); err != nil {
+	if eg, err := runtime.ParseEgress(hosts); err != nil {
 		return Credential{}, fmt.Errorf("%w: credential %s: %v", ErrInvalid, name, err)
+	} else if eg.Web {
+		return Credential{}, fmt.Errorf("%w: credential %s: name the hosts it may be sent to, not %q", ErrInvalid, name, runtime.WebEntry)
 	}
 	r, err := creds.ParseRef(ref)
 	if err != nil {

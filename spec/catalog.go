@@ -548,6 +548,7 @@ var Catalog = []Scenario{
 			{ID: "G13.4", Title: "The browser reaches only the task's sites", Proves: "A headless browser in a workspace allowed one site loads it; opening a site off the list or an address directly fails with a network error, and the workspace's own app still loads.", Milestone: E4, Uses: []string{"G5.4"}, Needs: []Need{NeedAgentTools, NeedNetworkControl, NeedInProcess}},
 			{ID: "G13.5", Title: "Every action is on record", Proves: "Everything a browser agent does through its key (commands, file reads and writes, saves) is in the audit under that key, each with the request ID the agent's client saw.", Milestone: E4, Uses: []string{"G5.8", "G10.4.2"}, Needs: []Need{NeedInProcess}},
 			{ID: "G13.6", Title: "A person watches the browser live", Milestone: Later, Uses: []string{"G19.4"}},
+			{ID: "G13.7", Title: "What a browser submits waits for a person; page loads pass", Proves: "In a workspace allowed any site (\"web\") with web rules, a page load passes, a submission is held with its fields on the card and reaches the site only on approval, exactly once, and a page's background send is blocked.", Milestone: E4, Uses: []string{"G5.9"}, Needs: []Need{NeedNetworkControl, NeedInProcess}},
 		},
 	},
 	{

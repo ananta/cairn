@@ -51,6 +51,8 @@ type Hold struct {
 	// headers: the call's headers that carried a placeholder, sent again
 	// (with the values swapped in) when it is approved
 	headers http.Header
+	// request: a held web request as it will be sent (web.go); never shown.
+	request string
 }
 
 // holdCalls answers a request that calls a held tool; false leaves the
@@ -78,7 +80,7 @@ func (p *proxy) holdCalls(w http.ResponseWriter, r *http.Request, s *MCPServer, 
 	}
 	// the call is kept even if the agent hangs up
 	ctx := p.e.asOwner(context.WithoutCancel(r.Context()), p.ws)
-	h, err := p.e.addHold(ctx, p.ws, s.Name, msg.Params.Name, msg.Params.Arguments, p.credentialHeaders(r.Header))
+	h, err := p.e.addHold(ctx, p.ws, s.Name, msg.Params.Name, msg.Params.Arguments, p.credentialHeaders(r.Header), "")
 	text := ""
 	if err != nil {
 		p.noteMCP(r, s, &calls[0], "refused", "could not hold it: "+err.Error(), 0)
@@ -114,7 +116,7 @@ func (p *proxy) credentialHeaders(h http.Header) http.Header {
 // addHold records a held call: one at a time per workspace (a retry finds
 // the first), each with a quick save made just before, pinned until the call
 // is answered.
-func (e *Engine) addHold(ctx context.Context, ws, server, tool string, args json.RawMessage, headers http.Header) (Hold, error) {
+func (e *Engine) addHold(ctx context.Context, ws, server, tool string, args json.RawMessage, headers http.Header, request string) (Hold, error) {
 	mu, _ := e.holdLocks.LoadOrStore(ws, &sync.Mutex{})
 	mu.(*sync.Mutex).Lock()
 	defer mu.(*sync.Mutex).Unlock()
@@ -144,7 +146,7 @@ func (e *Engine) addHold(ctx context.Context, ws, server, tool string, args json
 	}
 	now := e.cfg.Now()
 	h := store.Hold{ID: newID("hold"), WorkspaceID: ws, Server: server, Tool: tool, Arguments: string(args),
-		State: HoldPending, SaveID: sv.ID, Headers: string(hdr), CreatedAt: now, ExpiresAt: now.Add(holdLifetime)}
+		State: HoldPending, SaveID: sv.ID, Headers: string(hdr), CreatedAt: now, ExpiresAt: now.Add(holdLifetime), Request: request}
 	if err := e.store.AddHold(ctx, h); err != nil {
 		e.releaseHoldSave(ctx, sv.ID)
 		return Hold{}, err
@@ -156,7 +158,7 @@ func holdOf(h store.Hold) Hold {
 	var headers http.Header
 	_ = json.Unmarshal([]byte(h.Headers), &headers)
 	return Hold{ID: h.ID, Workspace: h.WorkspaceID, Server: h.Server, Tool: h.Tool, Arguments: json.RawMessage(h.Arguments),
-		State: h.State, Save: h.SaveID, Result: h.Result, CreatedAt: h.CreatedAt, ExpiresAt: h.ExpiresAt, headers: headers}
+		State: h.State, Save: h.SaveID, Result: h.Result, CreatedAt: h.CreatedAt, ExpiresAt: h.ExpiresAt, headers: headers, request: h.Request}
 }
 
 // releaseHoldSave unpins a held call's save once the call is answered: it is
@@ -285,6 +287,22 @@ func (e *Engine) ApproveHold(ctx context.Context, id string) (Hold, error) {
 	spec, err := specOf(w)
 	if err != nil {
 		return Hold{}, err
+	}
+	if h.Server == webServer && h.request != "" {
+		if rules := e.currentWeb(h.Workspace, spec); rules == nil || !rules.Hold {
+			return Hold{}, fmt.Errorf("%w: the workspace no longer has web rules that hold requests", ErrForbidden)
+		}
+		if _, err := e.answer(ctx, id, HoldSending); err != nil {
+			return Hold{}, err
+		}
+		state, result := e.sendWeb(ctx, spec, h)
+		if _, err := e.store.MoveHold(ctx, id, HoldSending, state, result, e.cfg.Now()); err != nil {
+			return Hold{}, err
+		}
+		e.releaseHoldSave(ctx, h.Save)
+		e.note(ctx, h.Workspace, "web_hold", fmt.Sprintf("%s %s", h.Tool, state), nil, map[string]any{"hold": id, "state": state, "result": result})
+		h.State, h.Result = state, result
+		return h, nil
 	}
 	var server *MCPServer
 	for i := range spec.MCP {

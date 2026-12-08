@@ -20,7 +20,14 @@ type Egress struct {
 	Names    []string       // exact names ("pypi.org")
 	Suffixes []string       // "*.github.com" as ".github.com": any name below it
 	Prefixes []netip.Prefix // addresses and ranges ("10.0.0.0/8", "203.0.113.7")
+	// Web ("web"): any site, on the web ports and through the workspace's
+	// proxy only. Any name resolves, but no address is opened for a direct
+	// connection; the proxy checks (and may hold) every request.
+	Web bool
 }
+
+// WebEntry is the allow-list entry for "any site, through the proxy".
+const WebEntry = "web"
 
 // ParseEgress checks and parses allow-list entries: a name, "*." and a
 // name, an IPv4 address or an IPv4 range.
@@ -31,6 +38,8 @@ func ParseEgress(entries []string) (Egress, error) {
 		switch {
 		case e == "":
 			return Egress{}, errors.New("empty egress entry")
+		case e == WebEntry:
+			eg.Web = true
 		case strings.Contains(e, "/"):
 			p, err := netip.ParsePrefix(e)
 			if err != nil || !p.Addr().Is4() {
@@ -72,7 +81,14 @@ func validName(s string) bool {
 	return true
 }
 
-// Allows reports whether name may be resolved.
+// Resolves reports whether the workspace's DNS may answer name: any name
+// with Web, since its connections still only go through the proxy.
+func (eg Egress) Resolves(name string) bool {
+	return eg.Web || eg.Allows(name)
+}
+
+// Allows reports whether name is on the list itself: its addresses may be
+// reached directly.
 func (eg Egress) Allows(name string) bool {
 	name = strings.ToLower(strings.TrimSuffix(name, "."))
 	for _, n := range eg.Names {

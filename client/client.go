@@ -161,6 +161,9 @@ type CreateWorkspace struct {
 	// MCP servers the workspace may use and the tools it may call on each;
 	// declaring any limits its network to its allow-list plus these servers.
 	MCP []MCPServer `json:"mcp,omitempty"`
+	// Web rules hold the workspace's submissions to sites for a person
+	// (docs/design/web-holds.md).
+	Web *WebRules `json:"web,omitempty"`
 	// Quota limits how long it may run; reaching it pauses the workspace
 	// (its work saved) until the quota is raised (SetQuota).
 	Quota *Quota `json:"quota,omitempty"`
@@ -658,6 +661,12 @@ func (c *Client) SetMCP(ctx context.Context, id string, servers []MCPServer) (*W
 	return &out, c.do(ctx, http.MethodPut, "/v1/workspaces/"+url.PathEscape(id)+"/mcp", map[string]any{"mcp": servers}, &out)
 }
 
+// SetWeb replaces a workspace's web rules (one made with web rules only).
+func (c *Client) SetWeb(ctx context.Context, id string, rules WebRules) (*Workspace, error) {
+	var out Workspace
+	return &out, c.do(ctx, http.MethodPut, "/v1/workspaces/"+url.PathEscape(id)+"/web", map[string]any{"web": rules}, &out)
+}
+
 func (c *Client) DeleteTemplate(ctx context.Context, name string) error {
 	return c.do(ctx, http.MethodDelete, "/v1/templates/"+url.PathEscape(name), nil, nil)
 }
@@ -999,6 +1008,17 @@ func (c *Client) DropHolds(ctx context.Context, workspace string) (int, error) {
 		Dropped int `json:"dropped"`
 	}
 	return out.Dropped, c.do(ctx, http.MethodDelete, "/v1/workspaces/"+url.PathEscape(workspace)+"/holds", nil, &out)
+}
+
+// WebRules are what a workspace's requests to sites may do
+// (docs/design/web-holds.md).
+type WebRules struct {
+	Hold        bool      `json:"hold"`
+	Allow       []string  `json:"allow,omitempty"`
+	Drop        []string  `json:"drop,omitempty"`
+	Background  string    `json:"background,omitempty"`
+	Quiet       bool      `json:"quiet,omitempty"`
+	PersonUntil time.Time `json:"person_until,omitempty"`
 }
 
 // PolicyDocument is what a platform team keeps in git and applies: what the

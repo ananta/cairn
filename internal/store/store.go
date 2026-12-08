@@ -241,6 +241,10 @@ CREATE TABLE holds (
 	headers      TEXT NOT NULL DEFAULT ''
 );
 `,
+	// 17: a held web request, kept as it will be sent (web holds)
+	`
+ALTER TABLE holds ADD COLUMN request TEXT NOT NULL DEFAULT '';
+`,
 }
 
 const (

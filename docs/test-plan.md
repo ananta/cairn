@@ -10,7 +10,7 @@ Every end goal Cairn must meet, broken down into the scenarios that prove it. A 
 | E1 | 67 | 0 | 4 |
 | E2 | 39 | 1 | 1 |
 | E3 | 149 | 2 | 2 |
-| E4 | 108 | 1 | 1 |
+| E4 | 109 | 1 | 1 |
 | E5 | 3 | 2 | 0 |
 | later | 0 | 2 | 0 |
 
@@ -24,7 +24,7 @@ What each kind of agent gets done end to end. A step is unblocked when every cap
 | --- | --- | --- | --- | --- |
 | [G11](#g11-a-coding-agent-ships-a-change-over-several-days) A coding agent ships a change over several days | coding agents | 9 of 9 | 9 of 9 | 0 |
 | [G12](#g12-a-data-agent-analyses-private-data-across-sessions) A data agent analyses private data across sessions | data analysis agents | 6 of 6 | 6 of 6 | 0 |
-| [G13](#g13-a-browser-agent-finishes-a-long-web-task-with-a-persons-help) A browser agent finishes a long web task with a person's help | browser and computer-use agents | 5 of 6 | 6 of 6 | 0 |
+| [G13](#g13-a-browser-agent-finishes-a-long-web-task-with-a-persons-help) A browser agent finishes a long web task with a person's help | browser and computer-use agents | 6 of 7 | 7 of 7 | 0 |
 | [G14](#g14-a-research-agent-works-many-questions-in-parallel) A research agent works many questions in parallel | research and document agents | 5 of 5 | 5 of 5 | 0 |
 | [G15](#g15-a-workflow-agent-changes-business-systems-safely) A workflow agent changes business systems safely | workflow and operations agents | 6 of 6 | 6 of 6 | 0 |
 | [G16](#g16-every-user-of-a-product-gets-an-agent-computer-that-is-always-there) Every user of a product gets an agent computer that is always there | products that give each user an agent | 4 of 6 | 6 of 6 | 0 |
@@ -66,6 +66,7 @@ A signed-in browser keeps its place through waits for a person, reaches only the
 - ✅ **G13.4** The browser reaches only the task's sites · E4 · needs agent_tools, network_control, in_process · uses G5.4 ✅
 - ✅ **G13.5** Every action is on record · E4 · needs in_process · uses G5.8 ✅, G10.4.2 ✅
 - ⏳ **G13.6** A person watches the browser live · later · uses G19.4 ✅
+- ✅ **G13.7** What a browser submits waits for a person; page loads pass · E4 · needs network_control, in_process · uses G5.9 ✅
 
 ## G14 A research agent works many questions in parallel
 

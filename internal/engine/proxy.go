@@ -276,6 +276,9 @@ func (p *proxy) forward(w http.ResponseWriter, r *http.Request, scheme, target s
 		http.Error(w, "cairn proxy: "+host+" is reachable from this workspace only at its MCP endpoint", http.StatusForbidden)
 		return
 	}
+	if mcp == nil && upgrade == "" && p.holdWeb(w, r, out, host) {
+		return
+	}
 	values, err := p.swap(r.Context(), out.Header, host)
 	if err != nil {
 		var refused errSecretRefused
@@ -425,7 +428,7 @@ func (p *proxy) swap(ctx context.Context, h http.Header, host string) (map[strin
 			return nil, fmt.Errorf("secret %s: %w", name, err)
 		}
 		eg, err := runtime.ParseEgress(hosts)
-		if err != nil || !hostAllowed(eg, host) {
+		if err != nil || eg.Web || !hostAllowed(eg, host) { // a secret never goes "anywhere"
 			return nil, errSecretRefused{name}
 		}
 		value, err := p.e.credentialValue(ctx, src, name)
@@ -478,6 +481,9 @@ func basicDecode(v string) (string, bool) {
 
 // hostAllowed: host matches a name or suffix, or is an address in a range.
 func hostAllowed(eg runtime.Egress, host string) bool {
+	if eg.Web {
+		return true // any site; the dialer still refuses the host's own and internal addresses
+	}
 	if a, err := netip.ParseAddr(host); err == nil {
 		for _, p := range eg.Prefixes {
 			if p.Contains(a.Unmap()) {

@@ -221,6 +221,7 @@ type Engine struct {
 	specMu       sync.Mutex // one change to a workspace's recorded spec at a time
 	liveMCP      sync.Map   // workspace ID → []MCPServer its proxy checks (SetMCP)
 	holdLocks    sync.Map   // workspace ID → *sync.Mutex: one hold recorded at a time per workspace
+	liveWeb      sync.Map   // workspace ID → *WebRules its proxy uses (SetWeb)
 	quotaDone    chan struct{}
 	stopOwners   context.CancelFunc
 	ownerDone    chan struct{}
@@ -254,6 +255,8 @@ type Spec struct {
 	// MCPGateway: made with MCP servers, so its network stays limited to its
 	// allow-list and declared servers even if the list is emptied later.
 	MCPGateway bool `json:"mcp_gateway,omitempty"`
+	// Web: what its requests to sites may do (web.go); nil for none.
+	Web *WebRules `json:"web,omitempty"`
 }
 
 // Workspace is what the engine reports about a workspace.
@@ -269,6 +272,7 @@ type Workspace struct {
 	User       string               `json:"user,omitempty"`
 	Labels     map[string]string    `json:"labels,omitempty"`
 	MCP        []MCPServer          `json:"mcp,omitempty"`
+	Web        *WebRules            `json:"web,omitempty"`
 	Template   string               `json:"template,omitempty"`
 	SourceSave string               `json:"source_save,omitempty"`
 	BaseSave   string               `json:"base_save,omitempty"` // the save its state comes from: last saved, resumed or copied
@@ -643,6 +647,10 @@ type CreateRequest struct {
 	// limits it to the allow-list (Egress) plus these servers, reached
 	// through the engine's proxy only.
 	MCP []MCPServer `json:"mcp,omitempty"`
+	// Web rules hold the workspace's submissions to sites for a person
+	// (docs/design/web-holds.md); they switch the network on and put its web
+	// traffic through the engine's proxy.
+	Web *WebRules `json:"web,omitempty"`
 	// RequestKey makes the request idempotent: a retry with the same key
 	// returns the workspace the first request created instead of a new one.
 	RequestKey string `json:"-"`
@@ -705,6 +713,15 @@ func (e *Engine) createWorkspace(ctx context.Context, req CreateRequest) (*Works
 		}
 		req.Network = true
 	}
+	if req.Web != nil {
+		if err := req.Web.validate(e.cfg.Now()); err != nil {
+			return nil, err
+		}
+		if !e.cfg.Runtime.Capabilities().NetworkControl {
+			return nil, fmt.Errorf("%w: runtime %s cannot put a workspace's web traffic through a proxy (no network control)", ErrUnsupported, e.cfg.Runtime.Name())
+		}
+		req.Network = true
+	}
 	if len(req.Egress) > 0 {
 		if _, err := runtime.ParseEgress(req.Egress); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
@@ -738,7 +755,7 @@ func (e *Engine) createWorkspace(ctx context.Context, req CreateRequest) (*Works
 		}
 		templateSize = t.Size
 	}
-	spec := Spec{Limits: req.Limits, Network: req.Network, Template: template, Egress: req.Egress, Secrets: req.Secrets, Quota: req.Quota, Docker: req.Docker, User: req.User, Labels: req.Labels, MCP: req.MCP, MCPGateway: len(req.MCP) > 0}
+	spec := Spec{Limits: req.Limits, Network: req.Network, Template: template, Egress: req.Egress, Secrets: req.Secrets, Quota: req.Quota, Docker: req.Docker, User: req.User, Labels: req.Labels, MCP: req.MCP, MCPGateway: len(req.MCP) > 0, Web: req.Web}
 	if len(spec.Secrets) > 0 {
 		spec.Placeholders = map[string]string{}
 		for _, name := range spec.Secrets {
@@ -2623,7 +2640,7 @@ func (e *Engine) runtimeSpec(w *store.Workspace) (runtime.Spec, error) {
 		id, user := w.ID, spec.User
 		rs.EgressRefused = func(name string) { go e.noteRefused(id, user, name, "dns") }
 	}
-	if len(spec.Secrets) > 0 || len(spec.MCP) > 0 || spec.MCPGateway {
+	if needsProxy(spec) {
 		h, err := e.proxyHandler(w.ID, spec)
 		if err != nil {
 			return runtime.Spec{}, err
@@ -2682,7 +2699,7 @@ func toWorkspace(w *store.Workspace) (*Workspace, error) {
 		}
 	}
 	return &Workspace{
-		ID: w.ID, Name: w.Name, Owner: w.Owner, State: w.State, Limits: spec.Limits, Network: spec.Network, Egress: spec.Egress, Secrets: spec.Secrets, Docker: spec.Docker, User: spec.User, Labels: spec.Labels, MCP: spec.MCP,
+		ID: w.ID, Name: w.Name, Owner: w.Owner, State: w.State, Limits: spec.Limits, Network: spec.Network, Egress: spec.Egress, Secrets: spec.Secrets, Docker: spec.Docker, User: spec.User, Labels: spec.Labels, MCP: spec.MCP, Web: spec.Web,
 		Quota: spec.Quota, RunSeconds: w.RunTime.Seconds(),
 		Template: spec.Template, SourceSave: w.SourceSave, BaseSave: w.BaseSave, CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt,
 	}, nil
@@ -2703,6 +2720,16 @@ func newID(prefix string) string {
 		panic(err) // crypto/rand never fails on supported platforms
 	}
 	return prefix + "_" + hex.EncodeToString(b[:])
+}
+
+// needsProxy: the workspace's web traffic goes through the engine's proxy
+// (secrets, MCP servers, web rules, or "web" on its allow-list).
+func needsProxy(spec Spec) bool {
+	if len(spec.Secrets) > 0 || len(spec.MCP) > 0 || spec.MCPGateway || spec.Web != nil {
+		return true
+	}
+	eg, err := runtime.ParseEgress(spec.Egress)
+	return err == nil && eg.Web
 }
 
 // effectiveEgress is the allow-list a workspace runs with: its own, or for a

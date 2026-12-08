@@ -10,13 +10,15 @@ import (
 type Hold struct {
 	ID, WorkspaceID, Server, Tool, Arguments, State, SaveID, Result, Headers string
 	CreatedAt, ExpiresAt, DecidedAt                                          time.Time
+	// Request: a held web request as it will be sent (cookies and all).
+	Request string
 }
 
-const holdCols = `id, workspace_id, server, tool, arguments, state, save_id, result, created_at, expires_at, decided_at, headers`
+const holdCols = `id, workspace_id, server, tool, arguments, state, save_id, result, created_at, expires_at, decided_at, headers, request`
 
 func (s *Store) AddHold(ctx context.Context, h Hold) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO holds (`+holdCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,0,?)`,
-		h.ID, h.WorkspaceID, h.Server, h.Tool, h.Arguments, h.State, h.SaveID, h.Result, h.CreatedAt.UnixNano(), h.ExpiresAt.UnixNano(), h.Headers)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO holds (`+holdCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?)`,
+		h.ID, h.WorkspaceID, h.Server, h.Tool, h.Arguments, h.State, h.SaveID, h.Result, h.CreatedAt.UnixNano(), h.ExpiresAt.UnixNano(), h.Headers, h.Request)
 	return err
 }
 
@@ -31,7 +33,7 @@ func (s *Store) Holds(ctx context.Context, id, workspace string) ([]Hold, error)
 	for rows.Next() {
 		var h Hold
 		var created, expires, decided int64
-		if err := rows.Scan(&h.ID, &h.WorkspaceID, &h.Server, &h.Tool, &h.Arguments, &h.State, &h.SaveID, &h.Result, &created, &expires, &decided, &h.Headers); err != nil {
+		if err := rows.Scan(&h.ID, &h.WorkspaceID, &h.Server, &h.Tool, &h.Arguments, &h.State, &h.SaveID, &h.Result, &created, &expires, &decided, &h.Headers, &h.Request); err != nil {
 			return nil, err
 		}
 		h.CreatedAt, h.ExpiresAt = time.Unix(0, created), time.Unix(0, expires)

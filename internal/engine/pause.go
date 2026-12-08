@@ -223,6 +223,7 @@ func (e *Engine) forget(id string) {
 	defer e.mu.Unlock()
 	delete(e.activity, id)
 	e.liveMCP.Delete(id)
+	e.liveWeb.Delete(id)
 }
 
 // idleFor is how long a workspace has gone unused. A workspace the engine has

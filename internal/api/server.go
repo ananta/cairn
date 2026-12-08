@@ -199,6 +199,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/workspaces/{id}/pause", s.pauseWorkspace)
 	s.mux.HandleFunc("PUT /v1/workspaces/{id}/quota", s.setQuota)
 	s.mux.HandleFunc("PUT /v1/workspaces/{id}/mcp", s.setMCP)
+	s.mux.HandleFunc("PUT /v1/workspaces/{id}/web", s.setWeb)
 	s.mux.HandleFunc("GET /v1/workspaces/{id}/events", s.listEvents)
 	s.mux.HandleFunc("GET /v1/events", s.allEvents)
 	s.mux.HandleFunc("GET /v1/workspaces/{id}/terminal", s.terminal)
@@ -383,6 +384,21 @@ func (s *Server) setMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws, err := s.eng.SetMCP(r.Context(), r.PathValue("id"), req.MCP)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ws)
+}
+
+func (s *Server) setWeb(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Web engine.WebRules `json:"web"`
+	}
+	if !s.decode(w, r, &req) {
+		return
+	}
+	ws, err := s.eng.SetWeb(r.Context(), r.PathValue("id"), req.Web)
 	if err != nil {
 		s.fail(w, err)
 		return

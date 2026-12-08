@@ -89,8 +89,10 @@ func (e *Engine) SetSecret(ctx context.Context, name string, value []byte, hosts
 	if len(hosts) == 0 {
 		return Secret{}, fmt.Errorf("%w: secret %s needs at least one host it may be sent to", ErrInvalid, name)
 	}
-	if _, err := runtime.ParseEgress(hosts); err != nil {
+	if eg, err := runtime.ParseEgress(hosts); err != nil {
 		return Secret{}, fmt.Errorf("%w: secret %s: %v", ErrInvalid, name, err)
+	} else if eg.Web {
+		return Secret{}, fmt.Errorf("%w: secret %s: name the hosts it may be sent to, not %q", ErrInvalid, name, runtime.WebEntry)
 	}
 	now := e.cfg.Now()
 	created := now

@@ -151,7 +151,7 @@ func (g *egressGuard) answer(q []byte) []byte {
 	if err != nil {
 		return nil
 	}
-	if !g.eg.Allows(name) {
+	if !g.eg.Resolves(name) {
 		g.log.Info("egress: name not allowed", "name", name)
 		if f := g.refused.Load(); f != nil && *f != nil {
 			(*f)(strings.TrimSuffix(name, "."))
@@ -162,6 +162,9 @@ func (g *egressGuard) answer(q []byte) []byte {
 	if err != nil {
 		g.log.Warn("egress: upstream DNS failed", "name", name, "err", err)
 		return nil // the workspace's resolver retries
+	}
+	if !g.eg.Allows(name) {
+		return resp // "web" only: answered, reachable through the proxy alone
 	}
 	addrs, ttl, err := dnsAnswersA(resp)
 	if err != nil {
