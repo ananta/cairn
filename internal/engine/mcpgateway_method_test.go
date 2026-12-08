@@ -25,7 +25,7 @@ func TestMCPOnlyPostCarriesABody(t *testing.T) {
 	for _, method := range []string{http.MethodPut, http.MethodPatch, http.MethodGet, http.MethodDelete} {
 		r := httptest.NewRequest(method, s.URL, strings.NewReader(call))
 		forwarded := ""
-		p.mcpForward(httptest.NewRecorder(), r, r.Clone(ctx), s, func(out *http.Request) (*http.Response, error) {
+		p.mcpForward(httptest.NewRecorder(), r, r.Clone(ctx), s, nil, func(out *http.Request) (*http.Response, error) {
 			b, _ := io.ReadAll(out.Body)
 			forwarded = "yes:" + string(b)
 			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: http.NoBody}, nil

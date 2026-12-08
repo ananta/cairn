@@ -53,7 +53,7 @@ func (ca *testCA) issue(e *Env, certFile, keyFile string) {
 	ca.issueFor(e, certFile, keyFile, "127.0.0.1")
 }
 
-// issueFor writes a certificate for the given addresses.
+// issueFor writes a certificate for the given addresses and names.
 func (ca *testCA) issueFor(e *Env, certFile, keyFile string, ips ...string) {
 	e.T.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -61,7 +61,7 @@ func (ca *testCA) issueFor(e *Env, certFile, keyFile string, ips ...string) {
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "cairnd"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
-		IPAddresses: parseIPs(ips), DNSNames: []string{"localhost"},
+		IPAddresses: parseIPs(ips), DNSNames: append([]string{"localhost"}, names(ips)...),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
@@ -249,10 +249,24 @@ func sdkPath(e *Env) string {
 	return p
 }
 
+// parseIPs keeps the addresses of a list of addresses and names.
 func parseIPs(ips []string) []net.IP {
 	var out []net.IP
 	for _, s := range ips {
-		out = append(out, net.ParseIP(s))
+		if ip := net.ParseIP(s); ip != nil {
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
+// names keeps the names of a list of addresses and names.
+func names(list []string) []string {
+	var out []string
+	for _, s := range list {
+		if net.ParseIP(s) == nil {
+			out = append(out, s)
+		}
 	}
 	return out
 }

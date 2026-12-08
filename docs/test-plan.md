@@ -10,7 +10,7 @@ Every end goal Cairn must meet, broken down into the scenarios that prove it. A 
 | E1 | 67 | 0 | 4 |
 | E2 | 39 | 1 | 1 |
 | E3 | 149 | 2 | 2 |
-| E4 | 104 | 1 | 1 |
+| E4 | 108 | 1 | 1 |
 | E5 | 3 | 2 | 0 |
 | later | 0 | 2 | 0 |
 
@@ -255,6 +255,8 @@ Cairn runs entirely on your own servers, safely, with nothing leaving your netwo
   - ✅ **G5.9.7** Secret values are stored only encrypted · E4 · needs in_process
   - ✅ **G5.9.8** A copy gets its own placeholders · E4 · needs network_control, in_process
   - ✅ **G5.9.9** Bypassing the proxy gets nowhere · E4 · needs network_control, in_process
+  - ✅ **G5.9.10** A program that ignores the proxy settings still goes through the proxy · E4 · needs network_control, in_process
+  - ✅ **G5.9.11** A secret value an upstream echoes back never reaches the workspace · E4 · needs network_control, in_process
 - 📂 **G5.10** A workspace with network on resolves names wherever its host can · E1
   - ✅ **G5.10.1** A workspace whose template names no resolver uses the host's · E1 · needs network_control, in_process
   - ✅ **G5.10.2** The public resolvers older engines wrote are replaced on the next start · E1 · needs network_control, in_process
@@ -264,6 +266,8 @@ Cairn runs entirely on your own servers, safely, with nothing leaving your netwo
   - ✅ **G5.11.2** A tool off the list is refused and never reaches the server · E4 · needs network_control, in_process
   - ✅ **G5.11.3** tools/list shows only the allowed tools · E4 · needs network_control, in_process
   - ✅ **G5.11.4** Undeclared servers, and declared ones around the proxy, are unreachable · E4 · needs network_control, in_process
+  - ✅ **G5.11.8** A held tool call waits for a person and is sent once on approval · E4 · needs network_control, in_process
+  - ✅ **G5.11.9** A denied or withdrawn held call is never sent · E4 · needs network_control, in_process
   - 📂 **G5.11.7** Declarations belong to the workspace, and change without a restart · E4
     - ✅ **G5.11.7.1** Declarations survive an engine restart · E4 · needs network_control, in_process
     - ✅ **G5.11.7.2** A copy gets the declarations · E4 · needs network_control, in_process

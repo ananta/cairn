@@ -5,17 +5,18 @@ import (
 	"time"
 )
 
-// Hold is a tool call waiting for, or answered by, a person.
+// Hold is a tool call waiting for, or answered by, a person. Headers are the
+// call's headers that carried a placeholder (JSON), never a secret's value.
 type Hold struct {
-	ID, WorkspaceID, Server, Tool, Arguments, State, SaveID, Result string
-	CreatedAt, ExpiresAt, DecidedAt                                 time.Time
+	ID, WorkspaceID, Server, Tool, Arguments, State, SaveID, Result, Headers string
+	CreatedAt, ExpiresAt, DecidedAt                                          time.Time
 }
 
-const holdCols = `id, workspace_id, server, tool, arguments, state, save_id, result, created_at, expires_at, decided_at`
+const holdCols = `id, workspace_id, server, tool, arguments, state, save_id, result, created_at, expires_at, decided_at, headers`
 
 func (s *Store) AddHold(ctx context.Context, h Hold) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO holds (`+holdCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,0)`,
-		h.ID, h.WorkspaceID, h.Server, h.Tool, h.Arguments, h.State, h.SaveID, h.Result, h.CreatedAt.UnixNano(), h.ExpiresAt.UnixNano())
+	_, err := s.db.ExecContext(ctx, `INSERT INTO holds (`+holdCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,0,?)`,
+		h.ID, h.WorkspaceID, h.Server, h.Tool, h.Arguments, h.State, h.SaveID, h.Result, h.CreatedAt.UnixNano(), h.ExpiresAt.UnixNano(), h.Headers)
 	return err
 }
 
@@ -30,7 +31,7 @@ func (s *Store) Holds(ctx context.Context, id, workspace string) ([]Hold, error)
 	for rows.Next() {
 		var h Hold
 		var created, expires, decided int64
-		if err := rows.Scan(&h.ID, &h.WorkspaceID, &h.Server, &h.Tool, &h.Arguments, &h.State, &h.SaveID, &h.Result, &created, &expires, &decided); err != nil {
+		if err := rows.Scan(&h.ID, &h.WorkspaceID, &h.Server, &h.Tool, &h.Arguments, &h.State, &h.SaveID, &h.Result, &created, &expires, &decided, &h.Headers); err != nil {
 			return nil, err
 		}
 		h.CreatedAt, h.ExpiresAt = time.Unix(0, created), time.Unix(0, expires)

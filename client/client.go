@@ -943,6 +943,62 @@ type MCPServer struct {
 	URL    string   `json:"url"`
 	Tools  []string `json:"tools"`
 	Secret string   `json:"secret,omitempty"`
+	// Hold names tools in Tools whose calls wait for a person to approve
+	// them (["*"]: all of them). See Holds.
+	Hold []string `json:"hold,omitempty"`
+}
+
+// Hold is a tool call waiting for a person, or answered by one
+// (docs/design/mcp-holds.md). State is pending, sending, done, failed,
+// unknown, denied, dropped or expired.
+type Hold struct {
+	ID          string          `json:"id"`
+	WorkspaceID string          `json:"workspace_id"`
+	Server      string          `json:"server"`
+	Tool        string          `json:"tool"`
+	Arguments   json.RawMessage `json:"arguments"`
+	State       string          `json:"state"`
+	SaveID      string          `json:"save_id"`
+	Result      string          `json:"result,omitempty"`
+	// SentBefore: an identical call from this workspace already went out.
+	SentBefore bool      `json:"sent_before,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+// Holds lists held tool calls, oldest first: one workspace's, or all with
+// an empty workspace. Admin keys only.
+func (c *Client) Holds(ctx context.Context, workspace string) ([]Hold, error) {
+	var out struct {
+		Holds []Hold `json:"holds"`
+	}
+	path := "/v1/holds"
+	if workspace != "" {
+		path += "?workspace=" + url.QueryEscape(workspace)
+	}
+	return out.Holds, c.do(ctx, http.MethodGet, path, nil, &out)
+}
+
+// ApproveHold sends a held call, once, and returns how it went. A call
+// already answered is a conflict. Admin keys only.
+func (c *Client) ApproveHold(ctx context.Context, id string) (*Hold, error) {
+	var out Hold
+	return &out, c.do(ctx, http.MethodPost, "/v1/holds/"+url.PathEscape(id)+"/approve", nil, &out)
+}
+
+// DenyHold refuses a held call: it is never sent. Admin keys only.
+func (c *Client) DenyHold(ctx context.Context, id string) (*Hold, error) {
+	var out Hold
+	return &out, c.do(ctx, http.MethodPost, "/v1/holds/"+url.PathEscape(id)+"/deny", nil, &out)
+}
+
+// DropHolds withdraws a workspace's waiting calls (its agent was stopped)
+// and returns how many.
+func (c *Client) DropHolds(ctx context.Context, workspace string) (int, error) {
+	var out struct {
+		Dropped int `json:"dropped"`
+	}
+	return out.Dropped, c.do(ctx, http.MethodDelete, "/v1/workspaces/"+url.PathEscape(workspace)+"/holds", nil, &out)
 }
 
 // PolicyDocument is what a platform team keeps in git and applies: what the

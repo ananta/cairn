@@ -355,7 +355,7 @@ func filterOne(s *MCPServer, m map[string]any) bool {
 
 // mcpForward handles a request to a declared server: check, forward (with
 // the request's secrets swapped in by the caller), filter, record.
-func (p *proxy) mcpForward(w http.ResponseWriter, r *http.Request, out *http.Request, s *MCPServer, roundTrip func(*http.Request) (*http.Response, error)) {
+func (p *proxy) mcpForward(w http.ResponseWriter, r *http.Request, out *http.Request, s *MCPServer, values map[string]string, roundTrip func(*http.Request) (*http.Response, error)) {
 	start := time.Now()
 	var calls []mcpCall
 	lists := false
@@ -427,13 +427,12 @@ func (p *proxy) mcpForward(w http.ResponseWriter, r *http.Request, out *http.Req
 	for _, c := range calls {
 		p.noteMCP(r, s, &c, status, "", time.Since(start))
 	}
-	removeHopHeaders(resp.Header)
 	if !lists {
-		for k, vs := range resp.Header {
-			w.Header()[k] = vs
-		}
-		w.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(w, resp.Body)
+		relay(w, resp, nil, values)
+		return
+	}
+	if len(values) > 0 && !resp.Uncompressed && encoded(resp.Header) {
+		relay(w, resp, nil, values) // refused there: a compressed answer
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMCPBody))
@@ -441,14 +440,7 @@ func (p *proxy) mcpForward(w http.ResponseWriter, r *http.Request, out *http.Req
 		http.Error(w, "cairn proxy: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	body = filterToolList(s, resp.Header.Get("Content-Type"), body)
-	for k, vs := range resp.Header {
-		if !strings.EqualFold(k, "Content-Length") {
-			w.Header()[k] = vs
-		}
-	}
-	w.WriteHeader(resp.StatusCode)
-	_, _ = w.Write(body)
+	relay(w, resp, filterToolList(s, resp.Header.Get("Content-Type"), body), values)
 }
 
 // noteMCP records one tool call (or a refused request) in the activity log:

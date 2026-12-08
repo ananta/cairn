@@ -23,7 +23,7 @@ func TestHeldCalls(t *testing.T) {
 		if strings.Contains(string(b), "tools/call") {
 			sent.Add(1)
 		}
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[]}}`))
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"sent as msg 42"}]}}`))
 	}))
 	defer mail.Close()
 
@@ -67,7 +67,7 @@ func TestHeldCalls(t *testing.T) {
 		now = now.Add(time.Second)
 		mu.Unlock()
 		rec := httptest.NewRecorder()
-		p.mcpForward(rec, r, r.Clone(ctx), &server, func(*http.Request) (*http.Response, error) {
+		p.mcpForward(rec, r, r.Clone(ctx), &server, nil, func(*http.Request) (*http.Response, error) {
 			t.Fatal("a held call was forwarded")
 			return nil, nil
 		})
@@ -105,6 +105,9 @@ func TestHeldCalls(t *testing.T) {
 	wg.Wait()
 	if wins.Load() != 1 || sent.Load() != 1 {
 		t.Fatalf("approvals that won %d, sends %d", wins.Load(), sent.Load())
+	}
+	if h := last(); h.Result != "sent as msg 42" {
+		t.Fatalf("the server's answer is not kept on the hold: %q", h.Result)
 	}
 
 	call(`{"to":"dana"}`) // the same again, after it went out
@@ -146,5 +149,95 @@ func TestHeldCalls(t *testing.T) {
 	}
 	if _, err := e.ApproveHold(ctx, id); err == nil || sent.Load() != 1 {
 		t.Fatal("sent again after a crash", sent.Load())
+	}
+}
+
+// An approved call goes out with the headers the agent's call carried its
+// credential in (here x-api-key, not Authorization), with the value swapped
+// in; its save is kept pinned only while the call waits; and an answer says
+// whether the same call already went out.
+func TestHeldCallKeepsItsCredentialHeader(t *testing.T) {
+	ctx := context.Background()
+	var gotKey, gotAuth atomic.Value
+	mail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), "tools/call") {
+			gotKey.Store(r.Header.Get("X-Api-Key"))
+			gotAuth.Store(r.Header.Get("Authorization"))
+		}
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok"}]}}`))
+	}))
+	defer mail.Close()
+	e, err := Open(ctx, Config{DataDir: t.TempDir(), Runtime: runtime.NewHost(), SecretsKey: make([]byte, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	e.proxyOnce.Do(func() { e.proxyTr = &http.Transport{} })
+	if _, err := e.SetSecret(ctx, "MAIL_KEY", []byte("real-mail-key"), []string{"127.0.0.1"}); err != nil {
+		t.Fatal(err)
+	}
+	w, err := e.CreateWorkspace(ctx, CreateRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, _ := e.liveWorkspace(ctx, w.ID)
+	spec, _ := specOf(row)
+	// what a runtime with network control gives it (the host runtime cannot)
+	spec.Secrets, spec.Placeholders = []string{"MAIL_KEY"}, map[string]string{"MAIL_KEY": "cairn-secret-mailkey"}
+	server := MCPServer{Name: "mail", URL: mail.URL, Tools: []string{"send"}, Hold: []string{"send"}, Secret: "MAIL_KEY"}
+	spec.MCP = []MCPServer{server}
+	raw, _ := json.Marshal(spec)
+	if err := e.store.SetSpec(ctx, w.ID, raw); err != nil {
+		t.Fatal(err)
+	}
+	p := &proxy{e: e, ws: w.ID, spec: spec}
+	ph := spec.Placeholders["MAIL_KEY"]
+	call := func() Hold {
+		body := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"send","arguments":{"to":"dana"}}}`
+		r := httptest.NewRequest(http.MethodPost, mail.URL, strings.NewReader(body))
+		r.Header.Set("X-Api-Key", ph)
+		r.Header.Set("User-Agent", "agent/1") // carries no placeholder: not kept
+		p.mcpForward(httptest.NewRecorder(), r, r.Clone(ctx), &server, nil, func(*http.Request) (*http.Response, error) {
+			t.Fatal("a held call was forwarded")
+			return nil, nil
+		})
+		hs, _ := e.Holds(ctx, "", w.ID)
+		return hs[len(hs)-1]
+	}
+	pinned := func(save string) bool {
+		sv, err := e.GetSave(ctx, save)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sv.Pinned
+	}
+
+	h := call()
+	if !pinned(h.Save) {
+		t.Fatal("the save before a waiting call is not pinned")
+	}
+	if len(h.headers) != 1 || h.headers.Get("X-Api-Key") != ph {
+		t.Fatalf("headers kept: %v", h.headers)
+	}
+	if a, err := e.ApproveHold(ctx, h.ID); err != nil || a.State != HoldDone {
+		t.Fatal(a, err)
+	}
+	if k, _ := gotKey.Load().(string); k != "real-mail-key" {
+		t.Fatalf("the server got x-api-key %q, want the value", k)
+	}
+	if a, _ := gotAuth.Load().(string); a != "" {
+		t.Fatalf("the call gained an Authorization header the agent never sent: %q", a)
+	}
+	if pinned(h.Save) {
+		t.Fatal("the save stays pinned after the call was answered")
+	}
+
+	again := call()
+	if d, err := e.DenyHold(ctx, again.ID); err != nil || !d.SentBefore {
+		t.Fatalf("a deny of a call already sent does not say so: %+v %v", d, err)
+	}
+	if pinned(again.Save) {
+		t.Fatal("a denied call's save stays pinned")
 	}
 }

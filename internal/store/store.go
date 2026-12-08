@@ -237,7 +237,8 @@ CREATE TABLE holds (
 	result       TEXT NOT NULL DEFAULT '',
 	created_at   INTEGER NOT NULL,
 	expires_at   INTEGER NOT NULL,
-	decided_at   INTEGER NOT NULL DEFAULT 0
+	decided_at   INTEGER NOT NULL DEFAULT 0,
+	headers      TEXT NOT NULL DEFAULT ''
 );
 `,
 }

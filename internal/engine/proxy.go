@@ -288,8 +288,15 @@ func (p *proxy) forward(w http.ResponseWriter, r *http.Request, scheme, target s
 		http.Error(w, "cairn proxy: "+err.Error(), http.StatusBadGateway)
 		return
 	}
+	if len(values) > 0 {
+		// an answer to a request that carried secrets is read for them: ask
+		// for it uncompressed (the transport asks for gzip and unpacks it
+		// itself) and, for a WebSocket, without compressed frames
+		out.Header.Del("Accept-Encoding")
+		out.Header.Del("Sec-WebSocket-Extensions")
+	}
 	if mcp != nil {
-		p.mcpForward(w, r, out, mcp, func(req *http.Request) (*http.Response, error) {
+		p.mcpForward(w, r, out, mcp, values, func(req *http.Request) (*http.Response, error) {
 			resp, err := p.e.proxyTransport().RoundTrip(req)
 			if err == nil && len(values) > 0 {
 				p.noteCall(r, host, resp.StatusCode, values)
@@ -311,14 +318,46 @@ func (p *proxy) forward(w http.ResponseWriter, r *http.Request, scheme, target s
 		p.switchProtocols(w, resp, values)
 		return
 	}
+	relay(w, resp, nil, values)
+}
+
+// relay writes an upstream's answer (or body in place of its own, when the
+// caller rewrote it) with any secret value it echoes masked.
+func relay(w http.ResponseWriter, resp *http.Response, body []byte, values map[string]string) {
+	if len(values) > 0 && !resp.Uncompressed && encoded(resp.Header) {
+		http.Error(w, "cairn proxy: the server sent a compressed answer the proxy cannot check for secrets", http.StatusBadGateway)
+		return
+	}
 	removeHopHeaders(resp.Header)
 	for k, vs := range resp.Header {
+		if (len(values) > 0 || body != nil) && strings.EqualFold(k, "Content-Length") { // masking can change it
+			continue
+		}
 		for _, v := range vs {
 			w.Header().Add(k, mask(v, values))
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	switch {
+	case body != nil:
+		_, _ = w.Write([]byte(mask(string(body), values)))
+	case len(values) == 0:
+		_, _ = io.Copy(w, resp.Body)
+	default:
+		_ = maskCopy(w, resp.Body, values)
+	}
+}
+
+// encoded reports a Content-Encoding other than identity.
+func encoded(h http.Header) bool {
+	for _, v := range h.Values("Content-Encoding") {
+		for _, enc := range strings.Split(v, ",") {
+			if e := strings.TrimSpace(enc); e != "" && !strings.EqualFold(e, "identity") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // noteCall records a request that carried secrets: the calls a workspace
@@ -495,6 +534,12 @@ func (p *proxy) leaf(host string) (*tls.Certificate, error) {
 func (e *Engine) proxyTransport() *http.Transport {
 	e.proxyOnce.Do(func() {
 		dialer := &net.Dialer{Timeout: 15 * time.Second, Control: refuseInternal}
+		if dns := e.cfg.ProxyDNS; dns != "" {
+			dialer.Resolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				var d net.Dialer // not refuseInternal: the test's DNS server is on loopback
+				return d.DialContext(ctx, network, dns)
+			}}
+		}
 		e.proxyTr = &http.Transport{
 			DialContext:           dialer.DialContext,
 			TLSClientConfig:       &tls.Config{RootCAs: e.cfg.ProxyRoots, MinVersion: tls.VersionTLS12},
@@ -572,12 +617,19 @@ func webSocketUpgrade(h http.Header) string {
 
 // switchProtocols hands the client the upstream's 101 and then copies bytes
 // both ways until either side closes. Secrets were swapped in the handshake
-// only; the stream itself is not read or rewritten.
+// only. When the handshake carried any, the server's frames are read and the
+// values masked (maskWebSocket); otherwise the stream is passed through.
 func (p *proxy) switchProtocols(w http.ResponseWriter, resp *http.Response, values map[string]string) {
 	up, ok := resp.Body.(io.ReadWriteCloser)
 	hj, ok2 := w.(http.Hijacker)
 	if !ok || !ok2 {
 		http.Error(w, "cairn proxy: cannot switch protocols here", http.StatusBadGateway)
+		return
+	}
+	if len(values) > 0 && resp.Header.Get("Sec-WebSocket-Extensions") != "" {
+		// it chose compression the proxy did not offer: frames it cannot check
+		_ = up.Close()
+		http.Error(w, "cairn proxy: the server chose a WebSocket extension the proxy cannot check for secrets", http.StatusBadGateway)
 		return
 	}
 	conn, buf, err := hj.Hijack()
@@ -605,7 +657,12 @@ func (p *proxy) switchProtocols(w http.ResponseWriter, resp *http.Response, valu
 		_ = up.Close()
 		close(done)
 	}()
-	_, _ = io.Copy(conn, up)
+	if len(values) > 0 {
+		_ = maskWebSocket(conn, up, values) // a frame it cannot check ends the stream
+	} else {
+		_, _ = io.Copy(conn, up)
+	}
+	_ = up.Close()
 	_ = conn.Close()
 	<-done
 }

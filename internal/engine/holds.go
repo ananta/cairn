@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AQLD/cairn/internal/save"
@@ -46,6 +48,9 @@ type Hold struct {
 	SentBefore bool      `json:"sent_before,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
 	ExpiresAt  time.Time `json:"expires_at"`
+	// headers: the call's headers that carried a placeholder, sent again
+	// (with the values swapped in) when it is approved
+	headers http.Header
 }
 
 // holdCalls answers a request that calls a held tool; false leaves the
@@ -73,7 +78,7 @@ func (p *proxy) holdCalls(w http.ResponseWriter, r *http.Request, s *MCPServer, 
 	}
 	// the call is kept even if the agent hangs up
 	ctx := p.e.asOwner(context.WithoutCancel(r.Context()), p.ws)
-	h, err := p.e.addHold(ctx, p.ws, s.Name, msg.Params.Name, msg.Params.Arguments)
+	h, err := p.e.addHold(ctx, p.ws, s.Name, msg.Params.Name, msg.Params.Arguments, p.credentialHeaders(r.Header))
 	text := ""
 	if err != nil {
 		p.noteMCP(r, s, &calls[0], "refused", "could not hold it: "+err.Error(), 0)
@@ -88,9 +93,31 @@ func (p *proxy) holdCalls(w http.ResponseWriter, r *http.Request, s *MCPServer, 
 	return true
 }
 
-func (e *Engine) addHold(ctx context.Context, ws, server, tool string, args json.RawMessage) (Hold, error) {
-	e.holdMu.Lock()
-	defer e.holdMu.Unlock()
+// credentialHeaders are the request's headers that carry one of the
+// workspace's placeholders: wherever the agent's client put its credential
+// (Authorization, x-api-key, ...), so an approved call is sent the same way.
+func (p *proxy) credentialHeaders(h http.Header) http.Header {
+	out := http.Header{}
+	for k, vs := range h {
+		for _, v := range vs {
+			for _, ph := range p.spec.Placeholders {
+				if strings.Contains(v, ph) || (strings.EqualFold(k, "Authorization") && basicContains(v, ph)) {
+					out.Add(k, v)
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+// addHold records a held call: one at a time per workspace (a retry finds
+// the first), each with a quick save made just before, pinned until the call
+// is answered.
+func (e *Engine) addHold(ctx context.Context, ws, server, tool string, args json.RawMessage, headers http.Header) (Hold, error) {
+	mu, _ := e.holdLocks.LoadOrStore(ws, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
 	if len(args) == 0 {
 		args = json.RawMessage("{}")
 	}
@@ -107,18 +134,37 @@ func (e *Engine) addHold(ctx context.Context, ws, server, tool string, args json
 	if err != nil {
 		return Hold{}, fmt.Errorf("save before holding: %w", err)
 	}
+	// pruning must not take the state from before the call while it waits
+	if _, err := e.PinSave(ctx, sv.ID, true); err != nil {
+		return Hold{}, fmt.Errorf("pin the save before holding: %w", err)
+	}
+	hdr, err := json.Marshal(headers)
+	if err != nil {
+		return Hold{}, err
+	}
 	now := e.cfg.Now()
 	h := store.Hold{ID: newID("hold"), WorkspaceID: ws, Server: server, Tool: tool, Arguments: string(args),
-		State: HoldPending, SaveID: sv.ID, CreatedAt: now, ExpiresAt: now.Add(holdLifetime)}
+		State: HoldPending, SaveID: sv.ID, Headers: string(hdr), CreatedAt: now, ExpiresAt: now.Add(holdLifetime)}
 	if err := e.store.AddHold(ctx, h); err != nil {
+		e.releaseHoldSave(ctx, sv.ID)
 		return Hold{}, err
 	}
 	return holdOf(h), nil
 }
 
 func holdOf(h store.Hold) Hold {
+	var headers http.Header
+	_ = json.Unmarshal([]byte(h.Headers), &headers)
 	return Hold{ID: h.ID, Workspace: h.WorkspaceID, Server: h.Server, Tool: h.Tool, Arguments: json.RawMessage(h.Arguments),
-		State: h.State, Save: h.SaveID, Result: h.Result, CreatedAt: h.CreatedAt, ExpiresAt: h.ExpiresAt}
+		State: h.State, Save: h.SaveID, Result: h.Result, CreatedAt: h.CreatedAt, ExpiresAt: h.ExpiresAt, headers: headers}
+}
+
+// releaseHoldSave unpins a held call's save once the call is answered: it is
+// then kept like any other save (retention, pruning).
+func (e *Engine) releaseHoldSave(ctx context.Context, saveID string) {
+	if _, err := e.PinSave(context.WithoutCancel(ctx), saveID, false); err != nil && !errors.Is(err, ErrNotFound) {
+		e.log.Error("unpin a held call's save", "save", saveID, "err", err)
+	}
 }
 
 // Holds lists held calls, all or one workspace's or one by id, expiring the
@@ -131,8 +177,12 @@ func (e *Engine) Holds(ctx context.Context, id, ws string) ([]Hold, error) {
 	out := []Hold{}
 	for _, row := range rows {
 		if row.State == HoldPending && !e.cfg.Now().Before(row.ExpiresAt) {
-			if _, err := e.store.MoveHold(ctx, row.ID, HoldPending, HoldExpired, "", e.cfg.Now()); err != nil {
+			moved, err := e.store.MoveHold(ctx, row.ID, HoldPending, HoldExpired, "", e.cfg.Now())
+			if err != nil {
 				return nil, err
+			}
+			if moved {
+				e.releaseHoldSave(ctx, row.SaveID)
 			}
 			row.State = HoldExpired
 		}
@@ -154,14 +204,24 @@ func (e *Engine) hold(ctx context.Context, id string) (Hold, error) {
 	if id == "" {
 		return Hold{}, fmt.Errorf("%w: no hold named", ErrInvalid)
 	}
-	all, err := e.Holds(ctx, id, "")
+	rows, err := e.store.Holds(ctx, id, "")
 	if err != nil {
 		return Hold{}, err
 	}
-	if len(all) == 0 {
+	if len(rows) == 0 {
 		return Hold{}, fmt.Errorf("%w: hold %s", ErrNotFound, id)
 	}
-	return all[0], nil
+	// listed with the rest of its workspace's, so sent_before is right
+	all, err := e.Holds(ctx, "", rows[0].WorkspaceID)
+	if err != nil {
+		return Hold{}, err
+	}
+	for _, h := range all {
+		if h.ID == id {
+			return h, nil
+		}
+	}
+	return Hold{}, fmt.Errorf("%w: hold %s", ErrNotFound, id)
 }
 
 // answer moves a pending hold to state; a hold already answered is a conflict.
@@ -178,6 +238,9 @@ func (e *Engine) answer(ctx context.Context, id, state string) (Hold, error) {
 		return Hold{}, fmt.Errorf("%w: hold %s is %s, not pending", ErrConflict, id, h.State)
 	}
 	h.State = state
+	if state != HoldSending {
+		e.releaseHoldSave(ctx, h.Save)
+	}
 	e.note(ctx, h.Workspace, "mcp_hold", fmt.Sprintf("%s.%s %s", h.Server, h.Tool, state), nil, map[string]any{"hold": id, "state": state})
 	return h, nil
 }
@@ -239,13 +302,15 @@ func (e *Engine) ApproveHold(ctx context.Context, id string) (Hold, error) {
 	if _, err := e.store.MoveHold(ctx, id, HoldSending, state, result, e.cfg.Now()); err != nil {
 		return Hold{}, err
 	}
+	e.releaseHoldSave(ctx, h.Save)
 	e.note(ctx, h.Workspace, "mcp_hold", fmt.Sprintf("%s.%s %s", h.Server, h.Tool, state), nil, map[string]any{"hold": id, "state": state})
 	h.State, h.Result = state, result
 	return h, nil
 }
 
 // send opens its own MCP session (the agent's may be long gone) and makes the
-// held call with the workspace owner's credential.
+// held call with the credential headers the agent's call carried, their
+// placeholders swapped as on any request.
 func (e *Engine) send(ctx context.Context, p *proxy, s MCPServer, h Hold) (state, result string) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -268,8 +333,10 @@ func (e *Engine) send(ctx context.Context, p *proxy, s MCPServer, h Hold) (state
 		if session != "" {
 			req.Header.Set("Mcp-Session-Id", session)
 		}
-		if ph := p.spec.Placeholders[s.Secret]; s.Secret != "" && ph != "" {
-			req.Header.Set("Authorization", "Bearer "+ph)
+		for k, vs := range h.headers {
+			req.Header[k] = append([]string(nil), vs...)
+		}
+		if len(h.headers) > 0 {
 			if _, err := p.swap(ctx, req.Header, u.Hostname()); err != nil {
 				return 0, nil, err
 			}
@@ -304,22 +371,44 @@ func (e *Engine) send(ctx context.Context, p *proxy, s MCPServer, h Hold) (state
 	// plain JSON, or the data lines of an event stream
 	for _, line := range strings.Split(string(data), "\n") {
 		var answer struct {
-			ID     json.Number     `json:"id"`
-			Error  json.RawMessage `json:"error"`
+			ID    json.Number `json:"id"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
 			Result *struct {
 				IsError bool `json:"isError"`
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
 			} `json:"result"`
 		}
 		if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &answer) != nil || answer.ID != "2" {
 			continue
 		}
-		if answer.Error != nil || (answer.Result != nil && answer.Result.IsError) {
-			return HoldFailed, "the server said the call failed"
+		// what the server said, for the person and the agent: a link to what
+		// was made, or why it was refused
+		said := ""
+		if answer.Error != nil {
+			said = answer.Error.Message
+		} else if answer.Result != nil {
+			for _, c := range answer.Result.Content {
+				if c.Type == "text" {
+					said = strings.TrimSpace(said + "\n" + c.Text)
+				}
+			}
 		}
-		return HoldDone, ""
+		said = clip(said, maxHoldResult)
+		if answer.Error != nil || (answer.Result != nil && answer.Result.IsError) {
+			return HoldFailed, strings.TrimSpace("the server said the call failed: " + said)
+		}
+		return HoldDone, said
 	}
 	return HoldUnknown, "the server's answer could not be read"
 }
+
+// maxHoldResult bounds the server's words kept on a hold.
+const maxHoldResult = 2000
 
 // recoverHolds: a hold left sending by a dead engine may have arrived.
 func (e *Engine) recoverHolds(ctx context.Context) error {
@@ -332,6 +421,7 @@ func (e *Engine) recoverHolds(ctx context.Context) error {
 			if _, err := e.store.MoveHold(ctx, h.ID, HoldSending, HoldUnknown, "the engine stopped while sending", e.cfg.Now()); err != nil {
 				return err
 			}
+			e.releaseHoldSave(ctx, h.SaveID)
 		}
 	}
 	return nil

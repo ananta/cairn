@@ -107,6 +107,9 @@ type Config struct {
 	// ProxyRoots, if set, replaces the host's roots when workspace proxies
 	// verify upstream servers (tests).
 	ProxyRoots *x509.CertPool
+	// ProxyDNS, if set, is the DNS server (host:port) workspace proxies ask
+	// for the names they dial, instead of the host's resolvers (tests).
+	ProxyDNS string
 	// NoDiskImages keeps new workspaces in plain folders, with no disk limit.
 	NoDiskImages bool
 	// SharedTemplates makes workspaces share one read-only copy of their
@@ -217,7 +220,7 @@ type Engine struct {
 	policyMu     sync.Mutex // one apply at a time (policy.go)
 	specMu       sync.Mutex // one change to a workspace's recorded spec at a time
 	liveMCP      sync.Map   // workspace ID → []MCPServer its proxy checks (SetMCP)
-	holdMu       sync.Mutex // one hold recorded at a time
+	holdLocks    sync.Map   // workspace ID → *sync.Mutex: one hold recorded at a time per workspace
 	quotaDone    chan struct{}
 	stopOwners   context.CancelFunc
 	ownerDone    chan struct{}

@@ -62,7 +62,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def log_message(self, *a): pass
-srv = http.server.ThreadingHTTPServer((addr, 8443), H)
+srv = http.server.ThreadingHTTPServer((addr, int(os.environ.get("PORT", "8443"))), H)
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 ctx.load_cert_chain(cert, key)
 srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
@@ -76,6 +76,7 @@ type secretWorld struct {
 	repo                   string            // a bare git repository the servers share, if any
 	mcpLogs                map[string]string // address → file of the MCP calls its server on :9443 received (startMCP)
 	dir, certFile, keyFile string
+	ca                     *testCA // signs the servers' certificates; the proxy trusts it
 }
 
 // startMCP starts the test MCP server on both addresses (port 9443): only
@@ -200,7 +201,7 @@ func newSecretWorldRepo(e *Env, value string) *secretWorld {
 	ca.issueFor(e, certFile, keyFile, world.allowedIP, world.otherIP)
 	script := filepath.Join(dir, "echo.py")
 	e.Must(os.WriteFile(script, []byte(tlsEchoServer), 0o644))
-	sw := &secretWorld{egressNet: world, logs: map[string]string{}, mcpLogs: map[string]string{}, dir: dir, certFile: certFile, keyFile: keyFile}
+	sw := &secretWorld{egressNet: world, logs: map[string]string{}, mcpLogs: map[string]string{}, dir: dir, certFile: certFile, keyFile: keyFile, ca: ca}
 	if value != "" {
 		sw.repo = makeBareRepo(e, dir)
 	}
@@ -248,7 +249,8 @@ func newSecretWorldRepo(e *Env, value string) *secretWorld {
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.cert)
 	key := secretsKey(e)
-	e.RestartWith(func(c *engine.Config) { c.SecretsKey = key; c.ProxyRoots = pool })
+	// the proxy resolves names as the workspaces do: with the test's DNS
+	e.RestartWith(func(c *engine.Config) { c.SecretsKey = key; c.ProxyRoots = pool; c.ProxyDNS = world.dnsAddr })
 	return sw
 }
 
